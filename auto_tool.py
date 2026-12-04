@@ -672,7 +672,7 @@ class SettingsWindow(ctk.CTkToplevel):
 class GameAutomationApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("一念逍遥·域外古路助手 v2.4")
+        self.root.title("一念逍遥·域外古路助手 v2.5")
 
         w, h = 570, 680
         self.root.update_idletasks()
@@ -1338,11 +1338,8 @@ class GameAutomationApp:
 
                 if self.find_and_click(screen_confirm, 'btn_select_residue.png'):
                     self.add_log(f"【操作】 选中 [{SIMING_NAMES.get(opt_num, str(opt_num))}] 并点击 [选择残纹]")
-                    
-                    close_x = int(805 * (curr_w / BASE_WIDTH))
-                    close_y = int(1870 * (curr_h / BASE_HEIGHT))
-                    # ★ 改为等待 恭喜获得 文字并关闭
-                    self.wait_and_close_popup('text_congrats.png', 2.0, close_x, close_y, action_name="司命奖励")
+                    # ★ 先处理可能先出现的每日弹窗，再关闭恭喜获得，避免误判成功后卡住
+                    self.close_siming_reward_flow(curr_w, curr_h)
                     break
 
         if not self.is_running:
@@ -1354,6 +1351,53 @@ class GameAutomationApp:
             else:
                 self.add_log("【操作】 发现全部选满/未开启，点击返回退出")
             self.safe_sleep(2)
+
+    def close_siming_reward_flow(self, curr_w, curr_h, timeout=15.0):
+        """司命领奖后：首次领取当天会先弹每日弹窗，再弹恭喜获得。
+        先处理每日弹窗，再关闭恭喜获得，避免误判成功后停留在弹窗上。"""
+        start_t = time.time()
+        handled = False
+        settle_since = None
+        while self.is_running and time.time() - start_t < timeout:
+            if not self._wait_if_paused():
+                return
+            scr = self.adb_screenshot()
+            if scr is None:
+                self.safe_sleep(0.2)
+                continue
+            w, h = scr.shape[1], scr.shape[0]
+
+            # 1. 每日弹窗优先
+            if self.find_image_match(scr, 'icon_daily_no_prompt.png')[0]:
+                self.add_log("【操作】 司命领奖触发每日弹窗，优先关闭", "#e67e22")
+                self.handle_daily_popup(scr, w, h)
+                handled = True
+                settle_since = None
+                continue
+
+            # 2. 恭喜获得弹窗
+            if self.find_image_match(scr, 'text_congrats.png', custom_confidence=0.7)[0]:
+                close_x = int(805 * (w / BASE_WIDTH))
+                close_y = int(1870 * (h / BASE_HEIGHT))
+                self.adb_click(close_x, close_y)
+                self.add_log("【操作】 关闭 [司命奖励] 恭喜获得")
+                self.safe_sleep(1.0)
+                handled = True
+                settle_since = None
+                continue
+
+            # 3. 两种弹窗都不在
+            if handled:
+                if settle_since is None:
+                    settle_since = time.time()
+                elif time.time() - settle_since >= 1.5:
+                    return
+            elif time.time() - start_t >= 8.0:
+                # 8 秒内没有任何奖励弹窗，视为无需处理
+                return
+            self.safe_sleep(0.3)
+
+        self.add_log("【系统】 司命领奖弹窗处理超时，交回主循环", "#e67e22")
 
     def handle_daobao(self, screen, curr_w, curr_h):
         """返回 True 表示确实进入了道宝选择界面（可置位 daobao_tried_this_round），
